@@ -1,62 +1,59 @@
 # ai-clerk-agent
 
-Question answering over local council documents (minutes, agendas, policies, budgets), with every answer tied back to the exact section it came from.
+Grounded question answering over local council documents, with every answer cited back to the section it came from.
 
-This repository is the retrieval and LLM core of a production system that answers questions from UK parish and town council PDFs. The scraping, auth and web layers have been left out. What is here is the part that turns a pile of PDFs into grounded, cited answers, plus a small fictional dataset so you can run it end to end.
+Council minutes, agendas, policies and budgets are long, inconsistently formatted PDFs, and the answer to a simple question ("what grant did the council approve?") is usually buried in one numbered item. This project turns a folder of those documents into a searchable index and answers questions from it, citing the exact document and item. When the sources don't support an answer, it refuses instead of guessing.
 
-## How it works
+## Key features
 
-```
-PDF / DOCX / XLSX
-   │  extract text (PyMuPDF, OCR fallback via Tesseract)
-   ▼
-documents ── categorise (rule-based, 12 document types)
-   │
-   ▼
-sections ── chunk by structure: minute items (TC131, Item 7, Min 23/24…),
-   │        headings for reports and policies, sliding window otherwise
-   │
-   ├── embeddings_index   Gemini embeddings, 768-d, pgvector HNSW
-   ├── section_text_tsv   Postgres full-text search, GIN index
-   └── intelligence       Gemini-extracted decisions, actions, entities,
-                          amounts and dates, stored as rows
-   ▼
-question
-   │  query router (Gemini, JSON schema): lookup / aggregate / reasoning / hybrid
-   │
-   ├── structured search  SQL over the intelligence tables ("how many grants…")
-   └── hybrid search      vector + full-text → reciprocal rank fusion (k=60)
-                          → cross-encoder rerank → per-document cap
-                          → neighbouring-section expansion
-   ▼
-answer generation (Gemini, JSON schema) → answer + numbered citations, or a refusal
-```
+- **Text extraction** from PDF, DOCX and XLSX, with OCR fallback (Tesseract) for scanned pages
+- **Rule-based categorisation** into 12 document types (minutes, agendas, policies, budgets and precepts, and so on)
+- **Structure-aware chunking**: minutes split on item references (`TC131`, `Item 7`, `Min 23/24`, …), reports and policies split on headings, a paragraph-aware sliding window for everything else
+- **Hybrid retrieval**: pgvector cosine search (HNSW) plus Postgres full-text search, merged with reciprocal rank fusion
+- **Cross-encoder reranking** (`ms-marco-MiniLM-L-6-v2`, runs on CPU), a per-document hit cap for diversity, and neighbouring-section expansion for context
+- **Query router**: Gemini classifies each question as lookup, aggregate, reasoning or hybrid. Lookups and aggregates run as SQL over extracted intelligence tables.
+- **Intelligence extraction**: Gemini pulls decisions, actions, entities, amounts and dates out of each section into structured tables
+- **Grounded answers**: numbered source citations, refusal when no source passes the relevance threshold, and refusal when the model reports low confidence
+- **Eval harness**: a question set with expected keywords, section references and refusals, to catch regressions
 
-The chunker does a lot of the work. Council minutes are numbered by item, so splitting on those references keeps each decision in one chunk and lets a citation say "item TC134" rather than "page 3". Reports and policies are split on their headings, and everything else falls back to a paragraph-aware sliding window.
+## Tech stack
 
-Retrieval runs both searches because each misses things the other catches. Vector search finds paraphrases, and full-text search finds exact names, codes and amounts. The two ranked lists are merged with reciprocal rank fusion, so their very different score scales never need to be compared. A cross-encoder (`ms-marco-MiniLM-L-6-v2`, runs on CPU) then reorders the top candidates. A cap of three hits per document stops one long set of minutes from filling the whole context.
+Python 3.10+, PostgreSQL 16 with pgvector, SQLAlchemy, Google Gemini (generation and embeddings), sentence-transformers, PyMuPDF, Tesseract, pytest, Docker Compose.
 
-Some questions are really database queries, such as "how many grants has the council made this year?". The router spots these and answers them from the extracted intelligence tables with plain SQL, instead of hoping the right chunks get retrieved.
+## Setup
 
-## Keeping answers grounded
-
-- The model only sees the retrieved sections, numbered, and must cite them as `[N]`.
-- If no section passes the rerank relevance threshold, the system refuses before calling the LLM.
-- The answer schema includes a `refused` flag and a self-reported confidence. Below 0.4 the answer is turned into a refusal.
-- Citations are resolved back to real section rows (document, date, item reference, snippet). The model never writes them freehand.
-- `python main.py eval` runs a question set with expected keywords, expected section references and expected refusals, so retrieval or prompt changes can be checked against a baseline.
-
-## Running it
-
-You need Python 3.10+, Docker and a Gemini API key.
+**Requirements:** Python 3.10+, Docker, a Google Gemini API key. Tesseract is only needed for scanned PDFs.
 
 ```bash
-docker compose up -d                 # Postgres 16 + pgvector
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env                 # add GEMINI_API_KEY
+git clone https://github.com/benjaminjohnstone/ai-clerk-agent.git
+cd ai-clerk-agent
 
-python scripts/make_sample_docs.py   # writes 4 fictional PDFs to data/pdfs/
+docker compose up -d                  # Postgres 16 + pgvector on localhost:5432
+
+python -m venv .venv
+source .venv/bin/activate             # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+cp .env.example .env                  # then fill in the values
+```
+
+Environment variables (see [`.env.example`](.env.example)):
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres connection string. The example value matches `docker-compose.yml`. |
+| `GEMINI_API_KEY` | Your Gemini API key (required for embeddings, routing and answers) |
+| `GEMINI_LLM_MODEL` | Generation model |
+| `GEMINI_EMBEDDING_MODEL` | Embedding model (vectors are stored at 768 dimensions) |
+| `OCR_TEXT_THRESHOLD` | Average characters per page below which OCR is used |
+| `LOG_LEVEL` | Logging level |
+
+## Usage
+
+The repo includes a script that generates four fictional council documents (minutes, an agenda, a policy and a budget). All names and figures in them are made up.
+
+```bash
+python scripts/make_sample_docs.py
 python main.py init-db
 python main.py ingest --folder data/pdfs --council-code DEMO --council-name "Millbrook Town Council"
 python main.py categorise
@@ -65,31 +62,45 @@ python main.py embed
 python main.py extract-section-intelligence --council DEMO   # optional: enables structured queries
 
 python main.py query --question "What grant did the council approve for Citizens Advice?"
-python main.py search --query "Market House roof repairs"
-python main.py eval
 ```
 
-The sample council, people and figures are made up.
+Example output (wording, confidence and counts vary between runs):
 
-## Tests
+```
+ANSWER (confidence=0.95):
+  The council awarded a grant of £150 to Millbrook Citizens Advice [1].
+
+CITATIONS:
+  [1] Millbrook Town Council — Full Council Minutes 16 March 2026 (item TC134)
+      "TC134 Grant applications The council considered an application from Millbrook Citizens Advice for help with running costs..."
+
+(12 sections retrieved)
+```
+
+Other commands: `search` (ranked sections with fusion and rerank scores, no answer generation), `extract-intelligence` (document-level summaries) and `eval` (runs `tests/eval_questions.json`). Run `python main.py --help` for all options.
+
+## Project structure
+
+```
+main.py                 CLI entry point
+config.py               Settings loaded from .env
+database/               SQLAlchemy models (incl. pgvector column) and schema/index setup
+processor/              Extraction, cleaning, categorisation, chunking, Gemini intelligence extraction
+retrieval/              Embeddings, vector + keyword search, hybrid fusion, reranker,
+                        query router, structured search, answer generation, eval
+scripts/                Sample document generator
+tests/                  Unit tests and the eval question set
+docker-compose.yml      Local Postgres + pgvector
+```
+
+## Running tests
 
 ```bash
 pytest
 ```
 
-The unit tests mock Gemini and the database, so they run offline. They cover chunk boundary detection, categorisation, embedding input construction, rank fusion and diversity, the router's plan validation, prompt construction, refusal paths and the eval harness.
+The unit tests mock Gemini and the database, so they run offline. One integration test uses the local database and is skipped when the database isn't reachable.
 
-## Layout
+## License
 
-```
-processor/   text extraction, cleaning, categorisation, chunking, Gemini intelligence extraction
-retrieval/   embeddings, vector + keyword search, hybrid fusion, reranker, router,
-             structured search, answer generation, eval
-database/    SQLAlchemy models (pgvector column, intelligence tables) and schema setup
-scripts/     sample data generator
-tests/       unit tests and the eval question set
-```
-
-## Stack
-
-Python, PostgreSQL 16 with pgvector, SQLAlchemy, Google Gemini (generation and embeddings), sentence-transformers (cross-encoder reranking), PyMuPDF and Tesseract, pytest.
+MIT. See [LICENSE](LICENSE).
