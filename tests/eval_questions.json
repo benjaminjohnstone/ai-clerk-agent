@@ -1,0 +1,13 @@
+[
+  {"question": "What grant did Millbrook Town Council approve for Millbrook Citizens Advice?", "council": "DEMO", "expected_keywords": ["£150"], "expected_section_refs": ["TC134"]},
+  {"question": "Who chaired the Full Council meeting on 16th March 2026?", "council": "DEMO", "expected_keywords": ["alex morgan"]},
+  {"question": "What did the council decide about the Market House project?", "council": "DEMO", "expected_keywords": ["quotes"], "expected_section_refs": ["TC135"]},
+  {"question": "Has the council adopted a Safeguarding Policy?", "council": "DEMO", "expected_keywords": ["safeguarding"]},
+  {"question": "When is the next Full Council meeting after March 2026?", "council": "DEMO", "expected_keywords": ["18"]},
+  {"question": "What is the precept for 2026/27?", "council": "DEMO", "expected_keywords": ["96,400"]},
+  {"question": "How much is budgeted for grants to local groups?", "council": "DEMO", "expected_keywords": ["4,000"]},
+  {"question": "Who is the Designated Safeguarding Lead?", "council": "DEMO", "expected_keywords": ["clerk"]},
+  {"question": "How often must staff complete safeguarding training?", "council": "DEMO", "expected_keywords": ["two years"]},
+  {"question": "What range of quotes was reported for the Market House roof?", "council": "DEMO", "expected_keywords": ["18,000"]},
+  {"question": "What is the council's position on the new bypass?", "council": "DEMO", "expected_no_answer": true}
+]
